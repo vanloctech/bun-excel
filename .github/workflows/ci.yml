@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        bun-version: ["1.4.0", "latest"]
+        bun-version: ["1.4.5", "latest"]
 
     steps:
       - name: Checkout

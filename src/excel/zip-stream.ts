@@ -1,11 +1,14 @@
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { createDeflateRaw } from 'node:zlib';
 import { Zip, type ZipInputFile, ZipPassThrough } from 'fflate';
 import type { FileTarget, S3WriterOptions } from '../types';
 import { ManagedFileSink } from './file-sink';
 
 const encoder = new TextEncoder();
+
+// DOM typings omit Bun's `level` option (Bun 1.4.3+).
+const NativeCompressionStream = CompressionStream as unknown as new (
+  format: 'deflate-raw',
+  options: { level: number },
+) => CompressionStream;
 
 export type ZipFilePart = string | Uint8Array | Blob;
 
@@ -95,30 +98,44 @@ export class StreamingZipWriter {
     this.zip.add(entry);
     this.throwIfErrored();
     const controller = new AbortController();
-    const source = Readable.from(
-      this.readParts(parts, entry, controller.signal),
-      {
-        objectMode: false,
-        highWaterMark: 64 * 1024,
+    const compressor = new NativeCompressionStream('deflate-raw', {
+      level: this.level,
+    });
+    const input = compressor.writable.getWriter();
+    const output = compressor.readable.getReader();
+    // Feed input concurrently. Each write settles once the compressor takes
+    // the chunk, so the output loop's drain() paces the source. Attach
+    // rejection handling now: input or destination can fail mid-compression.
+    const feeding = (async () => {
+      for await (const chunk of this.readParts(
+        parts,
+        entry,
+        controller.signal,
+      )) {
+        // Web streams accept only ArrayBuffer-backed views.
+        await input.write(
+          chunk.buffer instanceof ArrayBuffer
+            ? (chunk as Uint8Array<ArrayBuffer>)
+            : new Uint8Array(chunk),
+        );
+      }
+      await input.close();
+    })().then(
+      () => ({ error: undefined }),
+      async (error: unknown) => {
+        await input.abort(error).catch(() => {});
+        return { error };
       },
     );
-    const compressor = createDeflateRaw({
-      level: this.level,
-      chunkSize: 64 * 1024,
-    });
-    // Attach rejection handling before consuming output. Either input or the
-    // destination can fail while native compression is in flight.
-    const completion = pipeline(source, compressor).then(
-      () => ({ error: undefined }),
-      (error: unknown) => ({ error }),
-    );
     try {
-      for await (const chunk of compressor) {
-        entry.ondata?.(null, chunk, false);
+      while (true) {
+        const { done, value } = await output.read();
+        if (done) break;
+        entry.ondata?.(null, value, false);
         await this.output.drain();
         this.throwIfErrored();
       }
-      const { error } = await completion;
+      const { error } = await feeding;
       if (error) throw error;
       entry.ondata?.(null, new Uint8Array(0), true);
       await this.output.flush();
@@ -128,9 +145,8 @@ export class StreamingZipWriter {
       throw error;
     } finally {
       controller.abort();
-      source.destroy();
-      compressor.destroy();
-      await completion;
+      await output.cancel().catch(() => {});
+      await feeding;
     }
   }
 

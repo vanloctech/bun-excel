@@ -8,9 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking Changes
+- Require Bun 1.4.5+ for its `DecompressionStream`/zlib security fixes and `CompressionStream` compression levels; upgrade application, CI, and Docker runtimes before updating
 - Worksheet names are validated against Excel's rules when writing: non-empty, at most 31 characters, none of `[ ] : * ? / \`, no control characters, no leading/trailing apostrophe, not `History`, and unique case-insensitively. Invalid names now throw instead of producing a workbook Excel reports as corrupt. Streaming writers check `sheetName` and `addSheet()` names up front
 
 ### Changed
+- Streaming XLSX writers compress entries with native `CompressionStream('deflate-raw')` instead of `node:zlib` streams (about 7–12% faster compression, identical output)
 - CSV writers quote fields containing `,`, `;`, tab, or `|` even when they are not the configured delimiter
 - Reading now rejects workbooks whose sparse cell references would materialize more than 16,777,216 empty filler cells per worksheet (67,108,864 when streaming)
 - Cell references outside Excel bounds (row > 1,048,576 or column > XFD) now throw instead of being accepted

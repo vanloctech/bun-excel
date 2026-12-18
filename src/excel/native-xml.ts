@@ -26,7 +26,7 @@ export function* elementChildren(node: XMLNode): Generator<XMLNode> {
 
 export function parseXML(input: string): XMLNode {
   if (input.length > MAX_XML_SIZE) throw new Error('XML input too large');
-  if (!xml) throw new Error('bun-excel requires Bun 1.4.0 or newer');
+  if (!xml) throw new Error('bun-excel requires Bun 1.4.5 or newer');
   // One pre-parse scan, because Bun.XML materializes the whole tree before
   // validate() runs:
   // - OOXML does not need DTDs: reject real declarations up front.

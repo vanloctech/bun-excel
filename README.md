@@ -32,7 +32,7 @@ High-performance, Bun-optimized Excel and CSV library for TypeScript.
 bun add bun-excel
 ```
 
-Requires Bun 1.4.0 or newer.
+Requires Bun 1.4.5 or newer.
 
 ## Quick Start
 
