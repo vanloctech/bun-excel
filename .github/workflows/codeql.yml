@@ -1,0 +1,60 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "27 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+          upload: failure-only
+          output: sarif-results
+
+      # ECMA-376 Agile Encryption (MS-OFFCRYPTO) mandates salted SHA-512
+      # iterated spinCount (100,000) times; any other KDF makes the file
+      # unreadable by Excel. Suppress that rule for the encryption module only.
+      - name: Filter format-mandated password hashing
+        uses: advanced-security/filter-sarif@v1
+        with:
+          patterns: |
+            -src/excel/encryption.ts:js/insufficient-password-hash
+          input: sarif-results/${{ matrix.language == 'actions' && 'actions' || 'javascript' }}.sarif
+          output: sarif-results/${{ matrix.language == 'actions' && 'actions' || 'javascript' }}.sarif
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: sarif-results/${{ matrix.language == 'actions' && 'actions' || 'javascript' }}.sarif
+          category: /language:${{ matrix.language }}
