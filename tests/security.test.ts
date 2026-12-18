@@ -748,6 +748,17 @@ describe('Security - Hardening regressions', () => {
     await expect(readExcel(path)).rejects.toThrow('maximum node count');
   });
 
+  test('literal < in CDATA and comments does not count toward the node limit', async () => {
+    const path = `${dir}/cdata.xlsx`;
+    const text = '<'.repeat(600_000);
+    await writeRawXlsx(
+      path,
+      `<!--${text}--><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t><![CDATA[${text}]]></t></is></c></row></sheetData>`,
+    );
+    const workbook = await readExcel(path);
+    expect(workbook.worksheets[0].rows[0].cells[0].value).toBe(text);
+  });
+
   test('oversized number formats are not analysed per cell', async () => {
     const path = `${dir}/numfmt.xlsx`;
     let cells = '';

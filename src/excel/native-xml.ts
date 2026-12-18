@@ -27,38 +27,34 @@ export function* elementChildren(node: XMLNode): Generator<XMLNode> {
 export function parseXML(input: string): XMLNode {
   if (input.length > MAX_XML_SIZE) throw new Error('XML input too large');
   if (!xml) throw new Error('bun-excel requires Bun 1.4.0 or newer');
-  // OOXML does not need DTDs. Skip literal declarations inside comments,
-  // CDATA and processing instructions, and reject real declarations up front.
-  if (input.includes('<!')) {
-    let offset = 0;
-    while ((offset = input.indexOf('<', offset)) !== -1) {
-      let terminator: string | undefined;
-      if (input.startsWith('<!--', offset)) terminator = '-->';
-      else if (input.startsWith('<![CDATA[', offset)) terminator = ']]>';
-      else if (input.startsWith('<?', offset)) terminator = '?>';
-      if (terminator) {
-        const end = input.indexOf(terminator, offset + 2);
-        if (end < 0) break;
-        offset = end + terminator.length;
-      } else {
-        if (input.startsWith('<!', offset))
-          throw new Error('DTD and declarations are not allowed in XLSX XML');
-        offset++;
-      }
-    }
-  }
-  // Bun.XML materializes the whole tree before validate() runs, so bound the
-  // element count from the source text first (opening tags only).
+  // One pre-parse scan, because Bun.XML materializes the whole tree before
+  // validate() runs:
+  // - OOXML does not need DTDs: reject real declarations up front.
+  // - Bound the element count from start tags. Comments, CDATA and processing
+  //   instructions are skipped: their text may hold literal '<' (and
+  //   declaration-like text) without creating elements. Text and attribute
+  //   values cannot contain a raw '<', so every other '<' starts a tag.
   let tags = 0;
-  for (
-    let offset = input.indexOf('<');
-    offset !== -1;
-    offset = input.indexOf('<', offset + 1)
-  ) {
+  let offset = 0;
+  while ((offset = input.indexOf('<', offset)) !== -1) {
+    let terminator: string | undefined;
+    if (input.startsWith('<!--', offset)) terminator = '-->';
+    else if (input.startsWith('<![CDATA[', offset)) terminator = ']]>';
+    else if (input.startsWith('<?', offset)) terminator = '?>';
+    if (terminator) {
+      const end = input.indexOf(terminator, offset + 2);
+      // Unterminated: leave the error to the parser.
+      if (end < 0) break;
+      offset = end + terminator.length;
+      continue;
+    }
+    if (input.startsWith('<!', offset))
+      throw new Error('DTD and declarations are not allowed in XLSX XML');
     if (input.charCodeAt(offset + 1) !== 47 && ++tags > MAX_XML_NODES)
       throw new Error(
         `XML parsing aborted: exceeded maximum node count (${MAX_XML_NODES})`,
       );
+    offset++;
   }
   const root = xml.parse(input, { compact: false });
   let count = 0;
