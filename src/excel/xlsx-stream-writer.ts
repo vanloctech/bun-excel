@@ -51,6 +51,7 @@ import {
   escapeXML,
   getFiniteNumber,
   getFiniteNumberOr,
+  validateSheetName,
 } from './xml-builder';
 import { StreamingZipWriter } from './zip-stream';
 
@@ -611,6 +612,12 @@ export class MultiSheetExcelStreamWriter {
    */
   addSheet(name: string, config?: ExcelStreamOptions): this {
     rejectStreamingPassword(config);
+    validateSheetName(name);
+    const upper = name.toUpperCase();
+    for (const existing of this.worksheets.keys()) {
+      if (existing !== name && existing.toUpperCase() === upper)
+        throw new Error(`Duplicate worksheet name: ${name}`);
+    }
     const defaultSheet = this.worksheets.get('Sheet1');
     if (
       name !== 'Sheet1' &&

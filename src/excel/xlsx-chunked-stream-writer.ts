@@ -60,6 +60,7 @@ import {
   escapeXML,
   getFiniteNumber,
   getFiniteNumberOr,
+  validateSheetName,
 } from './xml-builder';
 import { StreamingZipWriter } from './zip-stream';
 
@@ -161,6 +162,8 @@ export class ExcelChunkedStreamWriter implements StreamWriter {
 
   constructor(target: FileTarget, options?: ChunkedExcelStreamOptions) {
     rejectStreamingPassword(options);
+    // Fail before any row is staged rather than at finalize time.
+    if (options?.sheetName !== undefined) validateSheetName(options.sheetName);
     this.target = toWriteTarget(target);
     this.options = options || {};
     const [rows, links, relationships] = createTemporaryFileSinks([

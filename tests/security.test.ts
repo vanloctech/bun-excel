@@ -795,4 +795,68 @@ describe('Security - Hardening regressions', () => {
       'attachment; filename="evil__.xlsx"',
     );
   });
+
+  test('rejects worksheet names Excel cannot open', async () => {
+    const invalid = [
+      '',
+      'x'.repeat(32),
+      'Bad[1]',
+      'a:b',
+      'a*b',
+      'a?b',
+      'a/b',
+      'a\\b',
+      "'quoted",
+      'tab\tname',
+      'History',
+    ];
+    for (const name of invalid) {
+      await expect(
+        writeExcel(`${dir}/sheet-name.xlsx`, {
+          worksheets: [{ name, rows: [] }],
+        }),
+      ).rejects.toThrow('Worksheet name');
+    }
+    await expect(
+      writeExcel(`${dir}/sheet-name.xlsx`, {
+        worksheets: [
+          { name: 'Data', rows: [] },
+          { name: 'DATA', rows: [] },
+        ],
+      }),
+    ).rejects.toThrow('Duplicate worksheet name');
+
+    const ok = 'Đơn hàng & 📦 (2026)'.padEnd(31, '.').slice(0, 31);
+    await writeExcel(`${dir}/sheet-name.xlsx`, {
+      worksheets: [{ name: ok, rows: [] }],
+    });
+    expect((await readExcel(`${dir}/sheet-name.xlsx`)).worksheets[0].name).toBe(
+      ok,
+    );
+
+    const { createChunkedExcelStream, createMultiSheetExcelStream } =
+      await import('../src');
+    expect(() =>
+      createChunkedExcelStream(`${dir}/stream.xlsx`, { sheetName: 'a/b' }),
+    ).toThrow('Worksheet name');
+    const multi = createMultiSheetExcelStream(`${dir}/multi.xlsx`);
+    try {
+      multi.addSheet('Orders');
+      expect(() => multi.addSheet('a?b')).toThrow('Worksheet name');
+      expect(() => multi.addSheet('ORDERS')).toThrow(
+        'Duplicate worksheet name',
+      );
+    } finally {
+      await multi.cancel();
+    }
+  });
+
+  test('CSV quotes alternate delimiters so a second field cannot become a formula', async () => {
+    const { writeCSV } = await import('../src');
+    const path = `${dir}/alt-delimiters.csv`;
+    await writeCSV(path, [["x;=cmd|' /C calc'!A0", 'a\t=1+1', 'p|q', 'plain']]);
+    expect((await Bun.file(path).text()).trim()).toBe(
+      `"x;=cmd|' /C calc'!A0","a\t=1+1","p|q",plain`,
+    );
+  });
 });
