@@ -589,3 +589,210 @@ test('malformed ZIP64 missing size fields rejects without hanging (CVE-2026-4582
     clearTimeout(deadline);
   }
 });
+
+describe('Security - Hardening regressions', () => {
+  const dir = './tests/.tmp/hardening';
+  const { mkdirSync } = require('node:fs') as typeof import('node:fs');
+  mkdirSync(dir, { recursive: true });
+  const encoder = new TextEncoder();
+
+  function writeRawXlsx(
+    path: string,
+    sheetXml: string,
+    extra: Record<string, string> = {},
+  ): Promise<number> {
+    const files: Record<string, Uint8Array> = {
+      'xl/workbook.xml': encoder.encode(
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+      'xl/_rels/workbook.xml.rels': encoder.encode(
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+      'xl/worksheets/sheet1.xml': encoder.encode(
+        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sheetXml}</worksheet>`,
+      ),
+    };
+    for (const [name, data] of Object.entries(extra))
+      files[name] = encoder.encode(data);
+    return Bun.write(path, zipSync(files, { level: 9 }));
+  }
+
+  test('escapes hyperlink targets in worksheet relationships', async () => {
+    const path = `${dir}/hyperlink.xlsx`;
+    const injected =
+      'https://a.test/?x=1&y=2" TargetMode="External"/><Relationship Id="rId9" Target="file:///x';
+    await writeExcel(path, {
+      worksheets: [
+        {
+          name: 'Sheet1',
+          rows: [
+            { cells: [{ value: 'link', hyperlink: { target: injected } }] },
+          ],
+        },
+      ],
+    });
+    const zip = unzipSync(await Bun.file(path).bytes());
+    const rels = readZipTextEntry(
+      zip,
+      'xl/worksheets/_rels/sheet1.xml.rels',
+      new TextDecoder(),
+    );
+    expect(rels).not.toContain('Id="rId9"');
+    const workbook = await readExcel(path);
+    expect(workbook.worksheets[0].rows[0].cells[0].hyperlink?.target).toBe(
+      injected,
+    );
+  });
+
+  test('strips XML-invalid control characters and skips non-finite numbers', async () => {
+    const path = `${dir}/controls.xlsx`;
+    await writeExcel(path, {
+      worksheets: [
+        {
+          name: 'Sheet1',
+          rows: [
+            {
+              cells: [
+                { value: 'a\u0001b\u0008c\uFFFE' },
+                { value: Number.NaN },
+                { value: Number.POSITIVE_INFINITY },
+                { value: new Date(Number.NaN) },
+                { value: 7 },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const cells = (await readExcel(path)).worksheets[0].rows[0].cells;
+    expect(cells.map((cell) => cell.value)).toEqual([
+      'abc',
+      null,
+      null,
+      null,
+      7,
+    ]);
+  });
+
+  test('rejects unsupported runtime image formats', async () => {
+    await expect(
+      writeExcel(`${dir}/image.xlsx`, {
+        worksheets: [
+          {
+            name: 'Sheet1',
+            rows: [],
+            images: [
+              {
+                data: new Uint8Array([1]),
+                format: 'png/../../x"' as 'png',
+                range: { startRow: 0, startCol: 0, endRow: 1, endCol: 1 },
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow('Unsupported image format');
+  });
+
+  test('CSV writer keeps real negative numbers numeric', async () => {
+    const { writeCSV } = await import('../src');
+    const path = `${dir}/numbers.csv`;
+    await writeCSV(path, [[-5, '-5']]);
+    expect((await Bun.file(path).text()).trim()).toBe("-5,'-5");
+  });
+
+  test('sparse cell references cannot expand into unbounded filler cells', async () => {
+    const path = `${dir}/sparse.xlsx`;
+    let rows = '';
+    for (let i = 1; i <= 2_000; i++)
+      rows += `<row r="${i}"><c r="XFD${i}"><v>1</v></c></row>`;
+    await writeRawXlsx(path, `<sheetData>${rows}</sheetData>`);
+    await expect(readExcel(path)).rejects.toThrow('too many empty cells');
+
+    let duplicates = '';
+    for (let i = 0; i < 5_000; i++)
+      duplicates += '<row r="1"><c r="XFD1"><v>1</v></c></row>';
+    await writeRawXlsx(path, `<sheetData>${duplicates}</sheetData>`);
+    await expect(
+      (async () => {
+        for await (const _row of readExcelStream(path)) {
+          // drain
+        }
+      })(),
+    ).rejects.toThrow('too many empty cells');
+  });
+
+  test('column ranges and comment references stay inside worksheet bounds', async () => {
+    const path = `${dir}/bounds.xlsx`;
+    await writeRawXlsx(
+      path,
+      '<cols><col min="-100000000" max="2" width="9"/></cols><sheetData/>',
+    );
+    const columns = (await readExcel(path)).worksheets[0].columns;
+    expect(columns?.length).toBe(2);
+
+    await writeRawXlsx(path, '<sheetData/>', {
+      'xl/worksheets/_rels/sheet1.xml.rels':
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/></Relationships>',
+      'xl/comments1.xml':
+        '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>a</author></authors><commentList><comment ref="A10000000" authorId="0"><text><t>x</t></text></comment></commentList></comments>',
+    });
+    await expect(readExcel(path)).rejects.toThrow(
+      'outside Excel worksheet bounds',
+    );
+  });
+
+  test('XML node limit is enforced before building the tree', async () => {
+    const path = `${dir}/nodes.xlsx`;
+    await writeRawXlsx(path, `<sheetData/>${'<a/>'.repeat(600_000)}`);
+    await expect(readExcel(path)).rejects.toThrow('maximum node count');
+  });
+
+  test('oversized number formats are not analysed per cell', async () => {
+    const path = `${dir}/numfmt.xlsx`;
+    let cells = '';
+    for (let i = 1; i <= 200; i++) cells += `<c r="A${i}" s="1"><v>1</v></c>`;
+    await writeRawXlsx(
+      path,
+      `<sheetData><row r="1">${cells}</row></sheetData>`,
+      {
+        'xl/styles.xml': `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="200" formatCode="${'['.repeat(40_000)}"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="200" applyNumberFormat="1"/></cellXfs></styleSheet>`,
+      },
+    );
+    const started = performance.now();
+    await readExcel(path);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  test('CSV rows are limited in field count', async () => {
+    const { readCSVStream } = await import('../src');
+    const path = `${dir}/fields.csv`;
+    await Bun.write(path, ','.repeat(70_000));
+    await expect(
+      (async () => {
+        for await (const _row of readCSVStream(path)) {
+          // drain
+        }
+      })(),
+    ).rejects.toThrow('maximum field count');
+  });
+
+  test('Content-Disposition encodes non-ASCII and unsafe filenames', async () => {
+    const { buildContentDisposition } = await import(
+      '../src/excel/export-engine'
+    );
+    expect(buildContentDisposition('report.xlsx')).toBe(
+      'attachment; filename="report.xlsx"',
+    );
+    const vietnamese = buildContentDisposition('Đơn hàng.xlsx');
+    expect(vietnamese).toContain(
+      "filename*=UTF-8''%C4%90%C6%A1n%20h%C3%A0ng.xlsx",
+    );
+    expect(
+      () => new Headers({ 'content-disposition': vietnamese }),
+    ).not.toThrow();
+    expect(buildContentDisposition('evil\\"\r\n.xlsx')).toStartWith(
+      'attachment; filename="evil__.xlsx"',
+    );
+  });
+});

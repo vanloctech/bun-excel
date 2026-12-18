@@ -196,6 +196,9 @@ export class StreamingZipWriter {
         await this.output.drain();
         this.throwIfErrored();
       }
+    } catch (error) {
+      await reader.cancel(error).catch(() => {});
+      throw error;
     } finally {
       reader.releaseLock();
     }

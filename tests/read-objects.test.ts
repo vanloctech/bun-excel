@@ -280,6 +280,7 @@ test('schema keys cannot mutate object prototypes; schema is snapshotted', async
   );
   const iterator = readExcelObjectsStream(path, { schema: fields });
   const first = (await iterator.next()).value;
+  // biome-ignore lint/suspicious/noProto: exercises an own "__proto__" schema key
   fields.__proto__.header = 'Changed';
   const second = (await iterator.next()).value;
   expect(first?.ok && Object.getPrototypeOf(first.data)).toBe(Object.prototype);

@@ -53,8 +53,9 @@ function escapeCSVValue(
   // CSV formula injection prevention:
   // Prefix with single quote if value starts with a formula trigger character.
   // This prevents Excel/Google Sheets from interpreting the value as a formula.
+  // Only text can be a formula: real numbers such as -5 must stay numeric.
   const firstChar = str.charAt(0);
-  if (FORMULA_TRIGGER_CHARS.includes(firstChar)) {
+  if (typeof value === 'string' && FORMULA_TRIGGER_CHARS.includes(firstChar)) {
     str = `'${str}`;
   }
 

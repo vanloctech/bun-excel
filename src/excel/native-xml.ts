@@ -14,6 +14,7 @@ const xml = (
   }
 ).XML;
 export const MAX_XML_SIZE = 50 * 1024 * 1024;
+const MAX_XML_NODES = 500_000;
 
 export function isElement(node: XMLNode['children'][number]): node is XMLNode {
   return typeof node === 'object' && 'name' in node;
@@ -46,14 +47,27 @@ export function parseXML(input: string): XMLNode {
       }
     }
   }
+  // Bun.XML materializes the whole tree before validate() runs, so bound the
+  // element count from the source text first (opening tags only).
+  let tags = 0;
+  for (
+    let offset = input.indexOf('<');
+    offset !== -1;
+    offset = input.indexOf('<', offset + 1)
+  ) {
+    if (input.charCodeAt(offset + 1) !== 47 && ++tags > MAX_XML_NODES)
+      throw new Error(
+        `XML parsing aborted: exceeded maximum node count (${MAX_XML_NODES})`,
+      );
+  }
   const root = xml.parse(input, { compact: false });
   let count = 0;
   function validate(node: XMLNode, depth: number): void {
     if (depth >= 100)
       throw new Error('XML parsing aborted: exceeded maximum depth (100)');
-    if (++count > 500_000)
+    if (++count > MAX_XML_NODES)
       throw new Error(
-        'XML parsing aborted: exceeded maximum node count (500000)',
+        `XML parsing aborted: exceeded maximum node count (${MAX_XML_NODES})`,
       );
     for (const key of ['__proto__', 'constructor', 'prototype']) {
       if (Object.hasOwn(node.attributes, key)) delete node.attributes[key];

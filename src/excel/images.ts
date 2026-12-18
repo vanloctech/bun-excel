@@ -26,9 +26,18 @@ function toUint8Array(data: BinaryData): Uint8Array {
   return data instanceof Uint8Array ? data : new Uint8Array(data);
 }
 
+const IMAGE_FORMATS = new Set(['png', 'jpeg', 'jpg', 'gif']);
+
+function isImageFormat(format: unknown): format is WorksheetImage['format'] {
+  return typeof format === 'string' && IMAGE_FORMATS.has(format);
+}
+
 function normalizeImageFormat(
   format: WorksheetImage['format'],
 ): 'png' | 'jpeg' | 'gif' {
+  // The format reaches ZIP entry names, relationship targets and content types.
+  if (!isImageFormat(format))
+    throw new Error(`Unsupported image format: ${String(format)}`);
   return format === 'jpg' ? 'jpeg' : format;
 }
 
@@ -201,8 +210,11 @@ export function parseDrawingImages(
       getTextContent(findChild(to, 'xdr:col') || findChild(to, 'col')) || '0',
       10,
     );
-    const format = (imagePath.split('.').pop() ||
-      'png') as WorksheetImage['format'];
+    const fileName = imagePath.slice(imagePath.lastIndexOf('/') + 1);
+    const format = fileName.includes('.')
+      ? fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase()
+      : 'png';
+    if (!isImageFormat(format)) continue;
 
     images.push({
       data: imageData,
