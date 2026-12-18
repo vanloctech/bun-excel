@@ -1,0 +1,12 @@
+name: bun-excel CodeQL config
+
+# Tests and examples re-derive keys with test passwords and build hostile
+# fixtures on purpose; scan the shipped library and workflows only.
+paths:
+  - src
+  - .github/workflows
+paths-ignore:
+  - tests
+  - examples
+  - dist
+  - node_modules
