@@ -21,6 +21,46 @@ const XML_INVALID_CHARS =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 const MAX_COL_INDEX = 16_383;
 const MAX_ROW_INDEX = 1_048_575;
+const MAX_SHEET_NAME_LENGTH = 31;
+const INVALID_SHEET_NAME_CHARS = /[[\]:*?/\\]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: sheet names cannot contain control characters
+const SHEET_NAME_CONTROL_CHARS = /[\u0000-\u001F\uFFFE\uFFFF]/;
+
+/**
+ * Enforce Excel's worksheet naming rules. Excel refuses to open (or silently
+ * "repairs") workbooks that break them.
+ */
+export function validateSheetName(name: unknown): asserts name is string {
+  if (typeof name !== 'string' || name.length === 0)
+    throw new Error('Worksheet name must be a non-empty string');
+  if (name.length > MAX_SHEET_NAME_LENGTH)
+    throw new Error(
+      `Worksheet name exceeds ${MAX_SHEET_NAME_LENGTH} characters: ${name}`,
+    );
+  if (INVALID_SHEET_NAME_CHARS.test(name))
+    throw new Error(
+      `Worksheet name contains an invalid character ([ ] : * ? / \\): ${name}`,
+    );
+  if (SHEET_NAME_CONTROL_CHARS.test(name))
+    throw new Error('Worksheet name contains a control character');
+  if (name.startsWith("'") || name.endsWith("'"))
+    throw new Error(
+      `Worksheet name cannot start or end with an apostrophe: ${name}`,
+    );
+  if (name.toUpperCase() === 'HISTORY')
+    throw new Error('Worksheet name "History" is reserved by Excel');
+}
+
+/** Validate every name and reject case-insensitive duplicates. */
+export function validateSheetNames(names: readonly unknown[]): void {
+  const seen = new Set<string>();
+  for (const name of names) {
+    validateSheetName(name);
+    const key = name.toUpperCase();
+    if (seen.has(key)) throw new Error(`Duplicate worksheet name: ${name}`);
+    seen.add(key);
+  }
+}
 
 /**
  * Encode special characters for XML
@@ -316,6 +356,7 @@ export function buildWorkbookXML(
     '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">';
   xml += buildWorkbookViewXML(options?.view);
   xml += '<sheets>';
+  validateSheetNames(sheets.map((sheet) => normalizeSheetEntry(sheet).name));
 
   for (let i = 0; i < sheets.length; i++) {
     const sheet = normalizeSheetEntry(sheets[i]);

@@ -16,6 +16,7 @@ import type {
 
 // Characters that trigger formula interpretation in Excel/Google Sheets
 const FORMULA_TRIGGER_CHARS = ['=', '+', '-', '@', '\t', '\r'];
+const ALTERNATE_DELIMITER_REGEX = /[,;\t|]/;
 
 type ResolvedCSVWriteOptions = Omit<
   Required<CSVWriteOptions>,
@@ -60,8 +61,11 @@ function escapeCSVValue(
   }
 
   // Need quoting if contains delimiter, quote, newline
+  // Also quote other common delimiters: Excel in locales that split on ';'
+  // (or a tab/pipe import) would otherwise start a new field, e.g. "x;=cmd".
   const needsQuoting =
     str.includes(delimiter) ||
+    ALTERNATE_DELIMITER_REGEX.test(str) ||
     str.includes(quoteChar) ||
     str.includes('\n') ||
     str.includes('\r');

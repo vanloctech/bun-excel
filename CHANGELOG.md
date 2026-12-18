@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+- Worksheet names are validated against Excel's rules when writing: non-empty, at most 31 characters, none of `[ ] : * ? / \`, no control characters, no leading/trailing apostrophe, not `History`, and unique case-insensitively. Invalid names now throw instead of producing a workbook Excel reports as corrupt. Streaming writers check `sheetName` and `addSheet()` names up front
+
 ### Changed
+- CSV writers quote fields containing `,`, `;`, tab, or `|` even when they are not the configured delimiter
 - Reading now rejects workbooks whose sparse cell references would materialize more than 16,777,216 empty filler cells per worksheet (67,108,864 when streaming)
 - Cell references outside Excel bounds (row > 1,048,576 or column > XFD) now throw instead of being accepted
 - `NaN`, `Infinity`, and invalid `Date` cell values are written as empty cells instead of producing an unreadable workbook
@@ -28,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enforce the XML node limit before building the parse tree
 - Avoid quadratic number-format analysis on every numeric cell
 - Bound fields per CSV row to stop memory exhaustion from delimiter-only input
+- Prevent CSV formula injection through a second field when spreadsheet apps split on `;`, tab, or `|` (e.g. `x;=cmd`)
 - Reject image formats that could place `../` paths into the ZIP output
 - Upgrade `fflate` to 0.8.4
 
