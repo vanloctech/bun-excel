@@ -7,6 +7,7 @@ import {
 } from './comments';
 import { buildDrawingArtifacts, type DrawingArtifacts } from './images';
 import { buildTableXML } from './tables';
+import { escapeXML } from './xml-builder';
 
 export interface SheetRelationship {
   id: string;
@@ -37,9 +38,9 @@ export function buildSheetRelsXML(relationships: SheetRelationship[]): string {
   xml +=
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
   for (const relationship of relationships) {
-    xml += `<Relationship Id="${relationship.id}" Type="${relationship.type}" Target="${relationship.target}"`;
+    xml += `<Relationship Id="${escapeXML(relationship.id)}" Type="${escapeXML(relationship.type)}" Target="${escapeXML(relationship.target)}"`;
     if (relationship.targetMode) {
-      xml += ` TargetMode="${relationship.targetMode}"`;
+      xml += ` TargetMode="${escapeXML(relationship.targetMode)}"`;
     }
     xml += '/>';
   }

@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Reading now rejects workbooks whose sparse cell references would materialize more than 16,777,216 empty filler cells per worksheet (67,108,864 when streaming)
+- Cell references outside Excel bounds (row > 1,048,576 or column > XFD) now throw instead of being accepted
+- `NaN`, `Infinity`, and invalid `Date` cell values are written as empty cells instead of producing an unreadable workbook
+- XML-invalid control characters (U+0000–U+0008, U+000B, U+000C, U+000E–U+001F, U+FFFE, U+FFFF) are stripped from written text
+- Runtime image formats other than `png`, `jpeg`, `jpg`, and `gif` now throw when writing; such images are skipped when reading
+- CSV rows are limited to 65,536 fields
+- `Content-Disposition` now adds an RFC 6266 `filename*` UTF-8 value with an ASCII fallback for non-ASCII filenames
+- Upgrade dev tooling to TypeScript 7.1, Biome 2.6, and `@types/bun` 1.4.5
+
+### Fixed
+- CSV writers no longer prefix real negative numbers such as `-5` with `'`; formula neutralization applies to strings only
+- `Content-Disposition` no longer throws for filenames containing characters outside Latin-1, such as Vietnamese or Chinese
+- Cancel the source reader when uncompressed streaming ZIP entries fail mid-copy
+
+### Security
+- Escape hyperlink targets in worksheet relationships; crafted URLs could inject external relationships and URLs containing `&` produced corrupt workbooks
+- Prevent memory exhaustion from sparse cell references, negative `<col min>` ranges, and out-of-bounds comment references in crafted XLSX files
+- Enforce the XML node limit before building the parse tree
+- Avoid quadratic number-format analysis on every numeric cell
+- Bound fields per CSV row to stop memory exhaustion from delimiter-only input
+- Reject image formats that could place `../` paths into the ZIP output
+- Upgrade `fflate` to 0.8.4
+
 ## [2.0.0] - 2026-09-06
 
 ### Breaking Changes

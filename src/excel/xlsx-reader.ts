@@ -95,6 +95,29 @@ const MAX_ZIP_ENTRIES = 10_000; // 10K max entries in ZIP
 const MAX_ROWS = 1_048_576; // Excel max rows
 const MAX_COLS = 16_384; // Excel max columns (XFD)
 const MAX_SHARED_STRINGS = 10_000_000; // 10M max shared strings
+// A ~30 byte sparse reference such as XFD1 expands to 16K filler cells, so
+// fillers are budgeted per worksheet: memory for readExcel, CPU when streaming.
+const MAX_FILLER_CELLS = 16_777_216;
+const MAX_STREAM_FILLER_CELLS = 67_108_864;
+// Excel caps number format codes at 255 characters.
+const MAX_NUMBER_FORMAT_LENGTH = 255;
+
+interface FillerBudget {
+  remaining: number;
+}
+
+function createFillerBudget(limit = MAX_FILLER_CELLS): FillerBudget {
+  return { remaining: limit };
+}
+
+function chargeFillers(budget: FillerBudget | undefined, count: number): void {
+  if (!budget || count <= 0) return;
+  budget.remaining -= count;
+  if (budget.remaining < 0)
+    throw new Error(
+      'Worksheet expands to too many empty cells — sparse cell references exceed limit',
+    );
+}
 
 interface SheetRelationships {
   hyperlinks: Map<string, string>;
@@ -484,6 +507,7 @@ async function* streamWorksheetRows(
     !selection.columns
       ? undefined
       : selection;
+  const budget = createFillerBudget(MAX_STREAM_FILLER_CELLS);
   for await (const node of streamNativeElements(
     Bun.file(tempPath).stream(),
     'row',
@@ -491,7 +515,13 @@ async function* streamWorksheetRows(
   )) {
     control?.signal?.throwIfAborted();
     // Only the current bounded native batch is retained while a consumer waits.
-    const row = parseWorksheetRow(node, sharedStrings, styles, rowSelection);
+    const row = parseWorksheetRow(
+      node,
+      sharedStrings,
+      styles,
+      rowSelection,
+      budget,
+    );
     if (row) {
       yield row;
       if (++emitted >= selection.maxRows) return;
@@ -516,6 +546,7 @@ async function* streamWorksheetValues(
   let rowIndices: number[] = [];
   let cells = 0;
   let emitted = 0;
+  const budget = createFillerBudget(MAX_STREAM_FILLER_CELLS);
   for await (const nodes of streamNativeElementBatches(
     Bun.file(tempPath).stream(),
     'row',
@@ -538,6 +569,7 @@ async function* streamWorksheetValues(
         sharedStrings,
         styles,
         selection.columns,
+        budget,
       );
       if (rows.length && cells + values.length > MAX_VALUE_BATCH_CELLS) {
         yield { rows, rowIndices };
@@ -575,6 +607,7 @@ function parseWorksheetValues(
   sharedStrings: string[],
   styles: CellStyle[],
   columns?: ReadonlySet<number>,
+  budget?: FillerBudget,
 ): CellValue[] {
   const values: CellValue[] = [];
   if (columns?.size === 0) return values;
@@ -610,9 +643,9 @@ function parseWorksheetValues(
     }
     if (typeof value === 'number') {
       const styleIndex = Number.parseInt(cell.attributes.s || '0', 10);
-      if (isDateNumberFormat(styles[styleIndex]?.numberFormat))
-        value = excelSerialToDate(value);
+      if (isDateStyle(styles[styleIndex])) value = excelSerialToDate(value);
     }
+    chargeFillers(budget, col - values.length);
     while (values.length <= col) values.push(null);
     values[col] = value;
   }
@@ -1482,8 +1515,24 @@ function parseProtectionNode(protection: XMLNode): CellStyle['protection'] {
   return Object.keys(style).length > 0 ? style : undefined;
 }
 
+const dateStyleCache = new WeakMap<CellStyle, boolean>();
+
+/** Classify each style once: format analysis must not run per numeric cell. */
+function isDateStyle(style: CellStyle | undefined): boolean {
+  if (!style) return false;
+  let isDate = dateStyleCache.get(style);
+  if (isDate === undefined) {
+    isDate = isDateNumberFormat(style.numberFormat);
+    dateStyleCache.set(style, isDate);
+  }
+  return isDate;
+}
+
 function isDateNumberFormat(numberFormat: string | undefined): boolean {
-  if (!numberFormat) return false;
+  // Longer codes are invalid in Excel; the bracket/quote scans below are
+  // quadratic on unterminated input.
+  if (!numberFormat || numberFormat.length > MAX_NUMBER_FORMAT_LENGTH)
+    return false;
 
   const normalized = numberFormat
     .toLowerCase()
@@ -1802,13 +1851,15 @@ function parseWorksheetColumns(root: XMLNode): ColumnConfig[] | undefined {
 
   const colConfigs: ColumnConfig[] = [];
   for (const col of findChildren(colsNode, 'col')) {
-    const min = Number.parseInt(col.attributes.min, 10) - 1;
-    const max = Number.parseInt(col.attributes.max, 10) - 1;
+    const rawMin = Number.parseInt(col.attributes.min, 10) - 1;
+    const rawMax = Number.parseInt(col.attributes.max, 10) - 1;
+    if (!Number.isInteger(rawMin) || !Number.isInteger(rawMax)) continue;
+    const min = Math.max(0, rawMin);
+    const max = Math.min(rawMax, MAX_COLS - 1);
     const width = col.attributes.width
       ? Number.parseFloat(col.attributes.width)
       : undefined;
     for (let c = min; c <= max; c++) {
-      if (c >= MAX_COLS) break;
       while (colConfigs.length <= c) colConfigs.push({});
       colConfigs[c] = {
         width,
@@ -1947,8 +1998,7 @@ function parseWorksheetCell(
     cell.style = styles[styleIndex];
   }
 
-  const numberFormat = styles[styleIndex]?.numberFormat;
-  if (typeof cell.value === 'number' && isDateNumberFormat(numberFormat)) {
+  if (typeof cell.value === 'number' && isDateStyle(styles[styleIndex])) {
     cell.value = excelSerialToDate(cell.value);
     if (!cell.formula) {
       cell.type = 'date';
@@ -1963,6 +2013,7 @@ function parseWorksheetRow(
   sharedStrings: string[],
   styles: CellStyle[],
   selection?: StreamRowSelection,
+  budget?: FillerBudget,
 ): { rowIndex: number; row: Row } | undefined {
   const rowIndex = Number.parseInt(rowNode.attributes.r, 10) - 1;
   if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= MAX_ROWS)
@@ -1993,10 +2044,12 @@ function parseWorksheetRow(
       selection?.columns,
     );
     if (!parsedCell) continue;
-    if (!selection?.columns)
+    if (!selection?.columns) {
+      chargeFillers(budget, parsedCell.colIndex - cells.length);
       while (cells.length <= parsedCell.colIndex) {
         cells.push({ value: null });
       }
+    }
     cells[parsedCell.colIndex] = parsedCell.cell;
   }
 
@@ -2008,6 +2061,7 @@ function parseWorksheetRows(
   root: XMLNode,
   sharedStrings: string[],
   styles: CellStyle[],
+  budget: FillerBudget,
 ): Row[] {
   const sheetDataNode = findChild(root, 'sheetData');
   if (!sheetDataNode) return [];
@@ -2016,7 +2070,13 @@ function parseWorksheetRows(
   let maxRow = -1;
 
   for (const rowNode of findChildren(sheetDataNode, 'row')) {
-    const parsedRow = parseWorksheetRow(rowNode, sharedStrings, styles);
+    const parsedRow = parseWorksheetRow(
+      rowNode,
+      sharedStrings,
+      styles,
+      undefined,
+      budget,
+    );
     if (!parsedRow) continue;
 
     while (rows.length <= parsedRow.rowIndex) {
@@ -2096,7 +2156,17 @@ function ensureWorksheetCell(
   worksheet: Worksheet,
   rowIndex: number,
   colIndex: number,
+  budget: FillerBudget,
 ): Cell {
+  if (
+    !Number.isInteger(rowIndex) ||
+    !Number.isInteger(colIndex) ||
+    rowIndex < 0 ||
+    rowIndex >= MAX_ROWS ||
+    colIndex < 0 ||
+    colIndex >= MAX_COLS
+  )
+    throw new Error('Cell reference out of worksheet bounds');
   while (worksheet.rows.length <= rowIndex) {
     worksheet.rows.push({ cells: [] });
   }
@@ -2104,9 +2174,10 @@ function ensureWorksheetCell(
   const row = worksheet.rows[rowIndex];
   if (!row) {
     worksheet.rows[rowIndex] = { cells: [] };
-    return ensureWorksheetCell(worksheet, rowIndex, colIndex);
+    return ensureWorksheetCell(worksheet, rowIndex, colIndex, budget);
   }
 
+  chargeFillers(budget, colIndex - row.cells.length);
   while (row.cells.length <= colIndex) {
     row.cells.push({ value: null });
   }
@@ -2124,6 +2195,7 @@ function applyWorksheetComments(
   sheetRelationships: SheetRelationships,
   zip: Record<string, Uint8Array>,
   decoder: TextDecoder,
+  budget: FillerBudget,
 ): void {
   if (!sheetRelationships.commentsPath) return;
 
@@ -2135,7 +2207,7 @@ function applyWorksheetComments(
   if (!commentsData) return;
 
   for (const entry of parseCommentsXML(decoder.decode(commentsData))) {
-    ensureWorksheetCell(worksheet, entry.row, entry.col).comment =
+    ensureWorksheetCell(worksheet, entry.row, entry.col, budget).comment =
       entry.comment;
   }
 }
@@ -2232,7 +2304,13 @@ function parseWorksheet(
     worksheet.conditionalFormattings = conditionalFormattings;
   }
 
-  worksheet.rows = parseWorksheetRows(root, sharedStrings, styles);
+  const fillerBudget = createFillerBudget();
+  worksheet.rows = parseWorksheetRows(
+    root,
+    sharedStrings,
+    styles,
+    fillerBudget,
+  );
 
   const dataValidations = parseDataValidations(root);
   if (dataValidations.length > 0) {
@@ -2262,7 +2340,13 @@ function parseWorksheet(
     worksheet.protection = protection;
   }
 
-  applyWorksheetComments(worksheet, sheetRelationships, zip, decoder);
+  applyWorksheetComments(
+    worksheet,
+    sheetRelationships,
+    zip,
+    decoder,
+    fillerBudget,
+  );
   applyWorksheetImages(worksheet, sheetRelationships, zip, decoder);
   applyWorksheetTables(worksheet, sheetRelationships, zip, decoder);
 

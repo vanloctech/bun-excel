@@ -252,7 +252,10 @@ function* buildExcelParts(
         xml += `<v>${escapeXML(String(cell.formulaResult))}</v>`;
       } else if (typeof value === 'string') {
         xml += `<v>${getSharedStringIndex(value)}</v>`;
-      } else if (typeof value === 'number' || typeof value === 'boolean') {
+      } else if (
+        (typeof value === 'number' && Number.isFinite(value)) ||
+        typeof value === 'boolean'
+      ) {
         xml += `<v>${value}</v>`;
       }
       xml += '</c>';
@@ -272,6 +275,9 @@ function* buildExcelParts(
     }
 
     if (typeof value === 'number') {
+      // XML cannot carry NaN/Infinity; Excel would reject the whole sheet.
+      if (!Number.isFinite(value))
+        return styleIdx > 0 ? `<c r="${ref}" s="${styleIdx}"/>` : '';
       return `<c r="${ref}"${styleIdx > 0 ? ` s="${styleIdx}"` : ''}><v>${value}</v></c>`;
     }
 
@@ -282,6 +288,8 @@ function* buildExcelParts(
     }
 
     if (value instanceof Date) {
+      if (Number.isNaN(value.getTime()))
+        return styleIdx > 0 ? `<c r="${ref}" s="${styleIdx}"/>` : '';
       return `<c r="${ref}"${
         styleIdx > 0 ? ` s="${styleIdx}"` : ''
       }><v>${dateToExcelSerial(value)}</v></c>`;

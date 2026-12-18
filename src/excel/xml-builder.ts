@@ -16,13 +16,21 @@ import type {
 
 // Top-level regex for performance (biome: useTopLevelRegex)
 const CELL_REF_PARSE_REGEX = /^([A-Z]+)(\d+)$/;
+const XML_INVALID_CHARS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matches characters XML 1.0 forbids
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+const MAX_COL_INDEX = 16_383;
+const MAX_ROW_INDEX = 1_048_575;
 
 /**
  * Encode special characters for XML
  */
 export function escapeXML(str: string): string {
+  // XML 1.0 forbids most C0 controls and U+FFFE/U+FFFF even as references;
+  // one such character in user data would make the whole workbook unreadable.
+  const valid = str.replace(XML_INVALID_CHARS, '');
   // Bun uses a native escaper. Preserve the existing XML entity spelling.
-  return Bun.escapeHTML(str).replaceAll('&#x27;', '&apos;');
+  return Bun.escapeHTML(valid).replaceAll('&#x27;', '&apos;');
 }
 
 /**
@@ -84,6 +92,9 @@ export function tag(
  * Convert column index (0-based) to Excel column letter (A, B, ..., Z, AA, AB...)
  */
 export function colIndexToLetter(index: number): string {
+  if (!Number.isInteger(index) || index > MAX_COL_INDEX) {
+    throw new RangeError(`Invalid column index: ${index}`);
+  }
   let letter = '';
   let n = index;
   while (n >= 0) {
@@ -110,10 +121,12 @@ export function letterToColIndex(letter: string): number {
 export function parseCellRef(ref: string): { row: number; col: number } {
   const match = ref.match(CELL_REF_PARSE_REGEX);
   if (!match) throw new Error(`Invalid cell reference: ${ref}`);
-  return {
-    col: letterToColIndex(match[1]),
-    row: Number.parseInt(match[2], 10) - 1,
-  };
+  const col = letterToColIndex(match[1]);
+  const row = Number.parseInt(match[2], 10) - 1;
+  // Callers allocate rows/cells up to these coordinates.
+  if (row < 0 || row > MAX_ROW_INDEX || col < 0 || col > MAX_COL_INDEX)
+    throw new Error(`Cell reference outside Excel worksheet bounds: ${ref}`);
+  return { col, row };
 }
 
 /**

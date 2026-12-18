@@ -183,10 +183,27 @@ function buildExcelResponseHeaders(options: ExcelResponseOptions): Headers {
   if (options.filename) {
     headers.set(
       'content-disposition',
-      `attachment; filename="${options.filename.replace(/"/g, '')}"`,
+      buildContentDisposition(options.filename),
     );
   }
   return headers;
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strips header control characters
+const UNSAFE_FILENAME_CHARS = /[\u0000-\u001f\u007f]/g;
+const NON_ASCII_FILENAME_CHARS = /[^\x20-\x7e]|["\\%]/g;
+const RFC5987_RESERVED = /['()*]/g;
+
+/** RFC 6266 attachment header with an ASCII fallback and a UTF-8 filename*. */
+export function buildContentDisposition(filename: string): string {
+  const name = filename.replace(UNSAFE_FILENAME_CHARS, '');
+  const ascii = name.replace(NON_ASCII_FILENAME_CHARS, '_') || 'download.xlsx';
+  if (ascii === name) return `attachment; filename="${ascii}"`;
+  const encoded = encodeURIComponent(name).replace(
+    RFC5987_RESERVED,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
 async function createStreamingFileResponse(

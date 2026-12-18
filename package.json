@@ -70,10 +70,10 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.4.6",
+    "@biomejs/biome": "^2.6.11",
     "@types/bun": "latest",
     "cfb": "1.2.2",
-    "fflate": "^0.8.3",
-    "typescript": "^5.9.3"
+    "fflate": "^0.8.4",
+    "typescript": "^7.1.2"
   }
 }

@@ -205,7 +205,10 @@ export class ExcelChunkedStreamWriter implements StreamWriter {
       if (cell.formulaResult !== undefined) {
         xml += `<v>${escapeXML(String(cell.formulaResult))}</v>`;
       } else if (value !== null && value !== undefined) {
-        if (typeof value === 'number' || typeof value === 'boolean') {
+        if (
+          (typeof value === 'number' && Number.isFinite(value)) ||
+          typeof value === 'boolean'
+        ) {
           xml += `<v>${value}</v>`;
         }
       }
@@ -229,6 +232,9 @@ export class ExcelChunkedStreamWriter implements StreamWriter {
       return `<c r="${ref}" t="inlineStr"${styleIdx > 0 ? ` s="${styleIdx}"` : ''}><is><t>${escapeXML(value)}</t></is></c>`;
     }
     if (typeof value === 'number') {
+      // XML cannot carry NaN/Infinity; Excel would reject the whole sheet.
+      if (!Number.isFinite(value))
+        return styleIdx > 0 ? `<c r="${ref}" s="${styleIdx}"/>` : '';
       return `<c r="${ref}"${styleIdx > 0 ? ` s="${styleIdx}"` : ''}><v>${value}</v></c>`;
     }
     if (typeof value === 'boolean') {
@@ -237,6 +243,8 @@ export class ExcelChunkedStreamWriter implements StreamWriter {
 
     const epoch = new Date(Date.UTC(1899, 11, 30));
     const serial = (value.getTime() - epoch.getTime()) / (24 * 60 * 60 * 1000);
+    if (!Number.isFinite(serial))
+      return styleIdx > 0 ? `<c r="${ref}" s="${styleIdx}"/>` : '';
     return `<c r="${ref}"${styleIdx > 0 ? ` s="${styleIdx}"` : ''}><v>${serial}</v></c>`;
   }
 

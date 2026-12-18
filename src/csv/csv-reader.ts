@@ -23,6 +23,7 @@ import type {
 /** Security limits */
 const MAX_CSV_FILE_SIZE = 500 * 1024 * 1024; // 500MB max
 const MAX_FIELD_LENGTH = 1_000_000; // UTF-16 code units per decoded field
+const MAX_FIELDS_PER_ROW = 65_536; // bounds a row of bare delimiters
 
 const DEFAULT_OPTIONS: Required<CSVReadOptions> = {
   delimiter: ',',
@@ -91,6 +92,10 @@ class CSVParser {
       } else if (char === quoteChar) {
         this.inQuotes = true;
       } else if (char === delimiter) {
+        if (this.row.length >= MAX_FIELDS_PER_ROW)
+          throw new Error(
+            `CSV row exceeds maximum field count (${MAX_FIELDS_PER_ROW})`,
+          );
         this.row.push(this.field);
         this.field = '';
       } else if (char === '\r' || char === '\n') {
